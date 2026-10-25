@@ -551,6 +551,19 @@ function goTab(tab) {
 
 // Day cards — every workout in the plan, so the user always chooses what to
 // start. The suggested (least recently trained) day is tagged, not forced.
+// Read-only preview of a day's contents (shown when a card is expanded).
+function dayPreviewHtml(d) {
+  const seg = (type, moves, when) => (type && type !== 'off' && moves && moves.length)
+    ? `<div class="dcl-seg">${SEGMENT_META[type].icon} ${SEGMENT_META[type].label} ${when} · ${moves.length} move${moves.length === 1 ? '' : 's'}</div>` : '';
+  const rows = d.exercises.map((ex, i) => {
+    const linked = ex.group && ((d.exercises[i - 1] || {}).group === ex.group || (d.exercises[i + 1] || {}).group === ex.group);
+    return `<li class="${linked ? 'ss' : ''}"><span class="dcl-name">${escapeHtml(ex.name)}${cautionFor(ex) ? ' <span class="lib-warn">⚠</span>' : ''}</span><span class="dcl-meta">${ex.sets} × ${escapeHtml(ex.reps)}</span></li>`;
+  }).join('');
+  return `${seg(d.preType, d.warmup, 'before')}
+    ${rows ? `<ol class="dcl-ex">${rows}</ol>` : '<div class="dcl-seg">No exercises yet — tap ✎ to add some.</div>'}
+    ${seg(d.postType, d.stretch, 'after')}`;
+}
+
 function dayCardsHtml(suggestedId) {
   return userPlan.order.map((id) => {
     const d = userPlan.days[id];
@@ -567,6 +580,10 @@ function dayCardsHtml(suggestedId) {
           <span class="dc-go">Start ›</span>
         </button>
         <button class="dc-edit" data-editday="${id}" aria-label="Edit ${escapeHtml(d.name)}">✎</button>
+        <button class="dc-peek" data-peek="${id}" aria-expanded="false">Show exercises ▾</button>
+        <div class="dc-list" data-peeklist="${id}" hidden>
+          ${dayPreviewHtml(d)}
+        </div>
       </div>`;
   }).join('');
 }
@@ -651,6 +668,14 @@ function renderHome() {
     b.addEventListener('click', () => startWorkout(b.dataset.start)));
   document.querySelectorAll('[data-editday]').forEach((b) =>
     b.addEventListener('click', () => renderDayEditor(b.dataset.editday)));
+  document.querySelectorAll('[data-peek]').forEach((b) =>
+    b.addEventListener('click', () => {
+      const list = document.querySelector(`[data-peeklist="${b.dataset.peek}"]`);
+      const open = list.hidden;
+      list.hidden = !open;
+      b.setAttribute('aria-expanded', String(open));
+      b.textContent = open ? 'Hide exercises ▴' : 'Show exercises ▾';
+    }));
   $('[data-customize]').addEventListener('click', renderPlanPicker);
   const backupBtn = $('[data-backup]');
   if (backupBtn) backupBtn.addEventListener('click', async () => { await exportData(); renderHome(); });
@@ -2418,7 +2443,7 @@ function openSettings() {
       </div>
     </div>
 
-    <p class="center muted mt16" style="font-size:12px">Lift Tracker · v28 · data stored on this device</p>`;
+    <p class="center muted mt16" style="font-size:12px">Lift Tracker · v29 · data stored on this device</p>`;
 
   $('[data-back]').addEventListener('click', () => { renderHome(); window.scrollTo(0, prevScroll); });
   $('#set-profiles').addEventListener('click', renderProfiles);
