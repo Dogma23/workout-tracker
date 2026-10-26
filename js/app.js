@@ -756,7 +756,8 @@ function renderHistory() {
         <div class="v">${fmtVol(h.volume != null ? h.volume : sessionVolume(h))} ${settings.unit}</div>
         <div class="l">volume ›</div>
       </div>
-    </button>`).join('');
+    </button>
+    ${canContinue(h) ? `<button class="btn btn-ghost btn-block hist-continue" data-continue="${h.id}">↺ Continue this workout</button>` : ''}`).join('');
 
   document.getElementById('app').innerHTML = `
     <header class="app-header"><h1>History</h1></header>
@@ -768,6 +769,8 @@ function renderHistory() {
 
   document.querySelectorAll('[data-editsession]').forEach((b) =>
     b.addEventListener('click', () => renderSessionEditor(b.dataset.editsession)));
+  document.querySelectorAll('[data-continue]').forEach((b) =>
+    b.addEventListener('click', () => continueSession(b.dataset.continue)));
   wireTabs();
   syncWake();
 }
@@ -1466,6 +1469,38 @@ function renderSessionCustom(mode, ei) {
   });
 }
 
+// Reopen a workout that was finished today (e.g. "Finish" tapped by accident).
+// Every logged set comes back; the clock carries on from where it stopped.
+function canContinue(h) {
+  return h && new Date(h.date).toDateString() === new Date().toDateString();
+}
+function continueSession(id) {
+  const h = history.find((x) => x.id === id);
+  if (!h) return;
+  if (active && active.id !== id) {
+    if (!confirm('You have another workout in progress. Discard it and continue this one?')) return;
+  }
+  const day = userPlan.days[h.dayId] || {};
+  active = {
+    id: h.id,
+    dayId: h.dayId,
+    dayName: h.dayName,
+    startedAt: Date.now() - (h.durationSec || 0) * 1000,
+    rest: settings.rest,
+    warmup: JSON.parse(JSON.stringify(day.warmup || [])),
+    stretch: JSON.parse(JSON.stringify(day.stretch || [])),
+    preType: day.preType || 'warmup',
+    postType: day.postType || 'stretch',
+    exercises: JSON.parse(JSON.stringify(h.exercises || [])),
+  };
+  history = history.filter((x) => x.id !== id);   // it's saved again when you finish
+  save(KEY.history, history);
+  save(KEY.active, active);
+  unlockAudio();
+  toast('Workout reopened — carry on');
+  renderWorkout();
+}
+
 function finishWorkout() {
   const doneSets = active.exercises.reduce((n, ex) => n + ex.sets.filter((s) => s.done).length, 0);
   if (doneSets === 0) {
@@ -1918,6 +1953,7 @@ function renderSessionEditor(id) {
       </div>
     </header>
     <p class="muted" style="font-size:13px;margin:0 2px 12px">Edit logged weights and reps, or toggle whether a set counts. Volume updates automatically.</p>
+    ${canContinue(h) ? '<button class="btn btn-block mb16" data-continue-ed>↺ Continue this workout</button>' : ''}
     ${exBlocks}
     <div class="finish-bar">
       <button class="btn btn-danger" data-delsession style="flex:0 0 auto">Delete</button>
@@ -1947,6 +1983,8 @@ function renderSessionEditor(id) {
     persist();
     renderSessionEditor(id);
   }));
+  const contEd = $('[data-continue-ed]');
+  if (contEd) contEd.addEventListener('click', () => continueSession(h.id));
   $('[data-delsession]').addEventListener('click', (e) => armThen(e.target, 'Confirm delete', () => {
     history.splice(idx, 1);
     save(KEY.history, history);
@@ -2443,7 +2481,7 @@ function openSettings() {
       </div>
     </div>
 
-    <p class="center muted mt16" style="font-size:12px">Lift Tracker · v29 · data stored on this device</p>`;
+    <p class="center muted mt16" style="font-size:12px">Lift Tracker · v30 · data stored on this device</p>`;
 
   $('[data-back]').addEventListener('click', () => { renderHome(); window.scrollTo(0, prevScroll); });
   $('#set-profiles').addEventListener('click', renderProfiles);

@@ -1229,3 +1229,7 @@ label.btn { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) {
   * { animation-duration: .001ms !important; transition-duration: .001ms !important; }
 }
+
+/* continue a workout finished today */
+.hist-continue { margin: -4px 0 12px; min-height: 40px; font-size: 14px; color: var(--accent); border-color: var(--accent-line); }
+.mb16 { margin-bottom: 16px; }
