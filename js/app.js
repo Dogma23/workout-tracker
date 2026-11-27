@@ -561,13 +561,274 @@ function dayPreviewHtml(d) {
   }).join('');
   return `${seg(d.preType, d.warmup, 'before')}
     ${rows ? `<ol class="dcl-ex">${rows}</ol>` : '<div class="dcl-seg">No exercises yet — tap ✎ to add some.</div>'}
-    ${seg(d.postType, d.stretch, 'after')}`;
+    ${seg(d.postType, d.stretch, 'after')}
+    ${d.exercises.length ? dayBalanceHtml(d) : ''}`;
+}
+function dayBalanceHtml(d) {
+  const note = dayBalanceNote(d);
+  return `<div class="bal-mini">
+      <div class="dcl-seg" style="margin-top:16px">⚖ Balance · sets per area</div>
+      ${balanceBarHtml(balanceOf(d.exercises))}
+      ${note && note.text ? `<div class="bal-note ${note.ok ? 'ok' : 'warn'}">${note.ok ? '✓' : '⚠'} ${escapeHtml(note.text)}</div>` : ''}
+    </div>`;
 }
 
+/* ------------------------------------------------------------------ *
+ * Workout types + balance. Every exercise is mapped to a body part
+ * (library group, or a keyword guess for custom moves), then to a
+ * region: push · pull · legs · core · cardio. Sets are the unit.
+ * ------------------------------------------------------------------ */
+const REGIONS = [
+  { key: 'push', label: 'Push' },
+  { key: 'pull', label: 'Pull' },
+  { key: 'legs', label: 'Legs' },
+  { key: 'core', label: 'Core' },
+  { key: 'cardio', label: 'Cardio' },
+];
+const GROUP_REGION = {
+  Chest: 'push', Shoulders: 'push', Triceps: 'push',
+  Back: 'pull', Biceps: 'pull', Forearms: 'pull',
+  Quads: 'legs', Hamstrings: 'legs', Glutes: 'legs', Calves: 'legs',
+  Core: 'core', 'Cardio & Conditioning': 'cardio',
+};
+const DAY_TYPES = [
+  { key: 'push', label: 'Push' },
+  { key: 'pull', label: 'Pull' },
+  { key: 'upper', label: 'Upper' },
+  { key: 'lower', label: 'Lower' },
+  { key: 'legs', label: 'Legs' },
+  { key: 'fullbody', label: 'Full body' },
+  { key: 'core', label: 'Core & cardio' },
+];
+const DAY_TYPE_LABEL = Object.fromEntries(DAY_TYPES.map((t) => [t.key, t.label]));
+// A filter chip shows its own type plus the types it contains.
+const TYPE_FILTER = {
+  push: ['push'], pull: ['pull'], upper: ['upper', 'push', 'pull'],
+  lower: ['lower', 'legs'], legs: ['legs', 'lower'], fullbody: ['fullbody'], core: ['core'],
+};
+
+let LIB_BY_NAME = null;
+// Best guess at a custom exercise's body part from its name. Order matters
+// ("leg curl" is legs, not biceps; "rower" is cardio, not a row).
+const NAME_RULES = [
+  [/rower|bike|treadmill|walk|run|jog|ski ?erg|elliptical|cardio|skipping|jump rope|sled|burpee|swim/i, 'Cardio & Conditioning'],
+  [/plank|dead ?bug|bird ?dog|crunch|sit-?up|core|\babs?\b|pallof|chop|twist|hollow|leg raise|rollout|carry/i, 'Core'],
+  [/hamstring|leg curl|nordic|rdl|romanian|good ?morning/i, 'Hamstrings'],
+  [/glute|hip thrust|bridge|kickback|abduct/i, 'Glutes'],
+  [/calf|calves/i, 'Calves'],
+  [/squat|lunge|leg press|leg extension|step-?up|split|quad|wall sit|deadlift|leg/i, 'Quads'],
+  [/tricep|pushdown|skull|dip/i, 'Triceps'],
+  [/bicep|curl/i, 'Biceps'],
+  [/row|pull-?down|pull-?up|chin|lat\b|face pull|pullover|back|shrug/i, 'Back'],
+  [/shoulder|lateral raise|overhead|military|delt|arnold|upright/i, 'Shoulders'],
+  [/chest|bench|press|fly|push-?up|pec/i, 'Chest'],
+];
+function bodyPartFor(name) {
+  if (!LIB_BY_NAME) LIB_BY_NAME = new Map(EXERCISE_LIBRARY.map((e) => [e.name.toLowerCase(), e.group]));
+  const n = String(name || '').trim();
+  const hit = LIB_BY_NAME.get(n.toLowerCase());
+  if (hit) return hit;
+  const rule = NAME_RULES.find(([re]) => re.test(n));
+  return rule ? rule[1] : null;
+}
+
+// Sets per region and per body part for a list of exercises.
+function balanceOf(exercises) {
+  const r = { push: 0, pull: 0, legs: 0, core: 0, cardio: 0 };
+  const groups = {};
+  (exercises || []).forEach((ex) => {
+    const sets = Math.max(1, Number(ex.sets) || 1);
+    const g = bodyPartFor(ex.name);
+    if (!g) return;
+    groups[g] = (groups[g] || 0) + sets;
+    if (g === 'Full Body') { r.legs += sets * 0.5; r.pull += sets * 0.25; r.push += sets * 0.25; return; }
+    r[GROUP_REGION[g]] += sets;
+  });
+  const total = r.push + r.pull + r.legs + r.core + r.cardio;
+  return { ...r, total, upper: r.push + r.pull, strength: r.push + r.pull + r.legs, groups };
+}
+
+// If the day's name says what it is ("Push", "Upper body", "Leg day"), trust it.
+const NAME_TYPE_RULES = [
+  [/full[\s-]?body|total body/i, 'fullbody'], [/upper/i, 'upper'], [/lower/i, 'lower'],
+  [/\blegs?\b/i, 'legs'], [/push/i, 'push'], [/pull/i, 'pull'],
+  [/core|conditioning|cardio|hiit|metcon/i, 'core'],
+];
+function autoDayType(d) {
+  const named = NAME_TYPE_RULES.find(([re]) => re.test(d.name || ''));
+  if (named) return named[1];
+  const b = balanceOf(d.exercises);
+  if (!b.total) return null;
+  if (b.strength < b.total * 0.25) return 'core';
+  if (b.upper >= b.strength * 0.7) {
+    if (b.push >= b.upper * 0.7) return 'push';
+    if (b.pull >= b.upper * 0.7) return 'pull';
+    return 'upper';
+  }
+  if (b.legs >= b.strength * 0.7) return 'legs';
+  return 'fullbody';
+}
+function dayType(d) { return (d.type && DAY_TYPE_LABEL[d.type]) ? d.type : autoDayType(d); }
+
+const fmtSets = (n) => (Math.round(n * 10) / 10).toString();
+
+// Stacked bar + legend of sets per region.
+function balanceBarHtml(b) {
+  if (!b.total) return '<div class="bal-empty">Add exercises to see the balance.</div>';
+  const used = REGIONS.filter((x) => b[x.key] > 0);
+  return `
+    <div class="bal-bar" role="img" aria-label="${used.map((x) => `${x.label} ${fmtSets(b[x.key])} sets`).join(', ')}">
+      ${used.map((x) => `<span class="bal-seg bal-${x.key}" style="flex:${b[x.key]}"></span>`).join('')}
+    </div>
+    <div class="bal-legend">${used.map((x) => `<span><i class="bal-dot bal-${x.key}"></i>${x.label} <b>${fmtSets(b[x.key])}</b></span>`).join('')}</div>`;
+}
+
+// One-line verdict for a single day, judged against what kind of day it is.
+function dayBalanceNote(d) {
+  const b = balanceOf(d.exercises);
+  const t = dayType(d);
+  if (!b.total) return null;
+  const types = userPlan.order.map((id) => dayType(userPlan.days[id]));
+  const pp = (b.push && b.pull) ? Math.max(b.push, b.pull) / Math.min(b.push, b.pull) : Infinity;
+  const posterior = (b.groups.Hamstrings || 0) + (b.groups.Glutes || 0);
+  const quads = b.groups.Quads || 0;
+  if (t === 'push') return types.some((x) => x === 'pull' || x === 'upper')
+    ? { ok: true, text: 'Push day — your pull day balances it out.' }
+    : { ok: false, text: 'Push day with no pull day in your plan — add one to protect your shoulders.' };
+  if (t === 'pull') return types.some((x) => x === 'push' || x === 'upper')
+    ? { ok: true, text: 'Pull day — your push day balances it out.' }
+    : { ok: true, text: 'Pull day. Pulling more than pushing is kind to shoulders.' };
+  if (t === 'upper' || t === 'fullbody') {
+    if (b.upper >= 4 && pp > 1.5) return { ok: false, text: `${b.push > b.pull ? 'Push' : 'Pull'}-heavy: ${fmtSets(Math.max(b.push, b.pull))} vs ${fmtSets(Math.min(b.push, b.pull))} sets. Even them up for a balanced session.` };
+    if (t === 'fullbody' && b.legs < b.strength * 0.2) return { ok: false, text: 'Light on legs for a full-body day.' };
+    if (t === 'fullbody' && b.upper < b.strength * 0.2) return { ok: false, text: 'Light on upper body for a full-body day.' };
+    return { ok: true, text: 'Well balanced across the body.' };
+  }
+  if (t === 'legs' || t === 'lower') {
+    if (quads && posterior && (quads / posterior > 2)) return { ok: false, text: 'Quad-heavy — add a hamstring or glute move (bridge, curl, hinge).' };
+    if (quads && !posterior) return { ok: false, text: 'No hamstring or glute work — add a bridge, curl or hinge.' };
+    if (posterior && !quads) return { ok: false, text: 'No quad work — add a press, squat or step-up.' };
+    return { ok: true, text: 'Front and back of the legs evenly worked.' };
+  }
+  return { ok: true, text: 'Core & conditioning day.' };
+}
+
+// Whole-plan (weekly) checks.
+function planBalance() {
+  const all = userPlan.order.flatMap((id) => userPlan.days[id].exercises || []);
+  const b = balanceOf(all);
+  const protect = currentProfile().protect || [];
+  const checks = [];
+  if (b.push || b.pull) {
+    const ratio = b.push ? b.pull / b.push : Infinity;
+    if (!b.pull) checks.push({ ok: false, title: 'Push vs pull', text: `${fmtSets(b.push)} push sets and no pulling. Add rows or pulldowns — they protect your shoulders.` });
+    else if (!b.push) checks.push({ ok: false, title: 'Push vs pull', text: `${fmtSets(b.pull)} pull sets and no pushing. Add a press for chest and triceps.` });
+    else if (ratio < 0.8) checks.push({ ok: false, title: 'Push vs pull', text: `Push-heavy: ${fmtSets(b.push)} push vs ${fmtSets(b.pull)} pull sets. Add about ${Math.ceil(b.push - b.pull)} pull sets.` });
+    else if (ratio > 1.6) checks.push({ ok: false, title: 'Push vs pull', text: `Pull-heavy: ${fmtSets(b.pull)} pull vs ${fmtSets(b.push)} push sets. Fine for shoulders; add pushing if you want more chest.` });
+    else checks.push({ ok: true, title: 'Push vs pull', text: `Even: ${fmtSets(b.push)} push and ${fmtSets(b.pull)} pull sets.` });
+  }
+  if (b.strength) {
+    const lr = b.upper ? b.legs / b.upper : Infinity;
+    if (!b.legs) checks.push({ ok: false, title: 'Upper vs lower', text: 'No leg work in your plan.' });
+    else if (!b.upper) checks.push({ ok: false, title: 'Upper vs lower', text: 'No upper-body work in your plan.' });
+    else if (lr < 0.5) checks.push({ ok: false, title: 'Upper vs lower', text: `Upper-heavy: ${fmtSets(b.upper)} upper vs ${fmtSets(b.legs)} leg sets.` });
+    else if (lr > 2) checks.push({ ok: false, title: 'Upper vs lower', text: `Leg-heavy: ${fmtSets(b.legs)} leg vs ${fmtSets(b.upper)} upper sets.` });
+    else checks.push({ ok: true, title: 'Upper vs lower', text: `${fmtSets(b.upper)} upper and ${fmtSets(b.legs)} leg sets.` });
+  }
+  const quads = b.groups.Quads || 0, post = (b.groups.Hamstrings || 0) + (b.groups.Glutes || 0);
+  if (quads || post) {
+    const qr = post ? quads / post : Infinity;
+    if (!post) checks.push({ ok: false, title: 'Front vs back of legs', text: 'No hamstring or glute work. Add bridges, curls or hinges — good for knees.' });
+    else if (!quads) checks.push({ ok: false, title: 'Front vs back of legs', text: 'No quad work. Add a leg press, squat or step-up.' });
+    else if (qr > 1.8) checks.push({ ok: false, title: 'Front vs back of legs', text: `Quad-heavy: ${fmtSets(quads)} quad vs ${fmtSets(post)} hamstring/glute sets.` });
+    else if (qr < 0.5) checks.push({ ok: false, title: 'Front vs back of legs', text: `Posterior-heavy: ${fmtSets(post)} hamstring/glute vs ${fmtSets(quads)} quad sets.` });
+    else checks.push({ ok: true, title: 'Front vs back of legs', text: `${fmtSets(quads)} quad and ${fmtSets(post)} hamstring/glute sets.` });
+  }
+  checks.push(b.core >= 3
+    ? { ok: true, title: 'Core', text: `${fmtSets(b.core)} core sets a week.` }
+    : { ok: false, title: 'Core', text: b.core ? `Only ${fmtSets(b.core)} core sets — aim for 3 or more.` : 'No core work — add planks, dead bugs or Pallof presses.' });
+  const major = ['Chest', 'Back', 'Shoulders', 'Quads', 'Hamstrings', 'Glutes'];
+  const missing = major.filter((g) => !b.groups[g] && !(g === 'Shoulders' && protect.includes('shoulders')));
+  if (missing.length) checks.push({ ok: false, title: 'Gaps', text: `Not trained: ${joinAreas(missing)}.` });
+  const bad = checks.filter((c) => !c.ok).length;
+  const verdict = !b.total ? null : bad === 0 ? 'Balanced' : bad === 1 ? 'Mostly balanced' : 'Needs attention';
+  return { b, checks, bad, verdict };
+}
+
+function renderBalance() {
+  const pb = planBalance();
+  const dayRows = userPlan.order.map((id) => {
+    const d = userPlan.days[id];
+    const t = dayType(d);
+    const note = dayBalanceNote(d);
+    return `
+      <div class="stat bal-day">
+        <div class="bal-day-head"><b>${escapeHtml(d.name)}</b>${t ? `<span class="dc-type">${DAY_TYPE_LABEL[t]}</span>` : ''}</div>
+        ${balanceBarHtml(balanceOf(d.exercises))}
+        ${note && note.text ? `<div class="bal-note ${note.ok ? 'ok' : 'warn'}">${note.ok ? '✓' : '⚠'} ${escapeHtml(note.text)}</div>` : ''}
+      </div>`;
+  }).join('');
+  document.getElementById('app').innerHTML = `
+    <header class="app-header">
+      <button class="icon-btn" data-back aria-label="Back">‹</button>
+      <div class="wk-head" style="flex:1;flex-direction:column;align-items:flex-start;gap:0">
+        <div class="wk-title">Plan balance</div>
+        <div class="wk-sub">Sets per week across all your days</div>
+      </div>
+    </header>
+    ${pb.verdict ? `<div class="bal-verdict ${pb.bad ? (pb.bad === 1 ? 'mid' : 'warn') : 'ok'}">${pb.bad ? '⚖' : '✓'} ${pb.verdict}</div>` : ''}
+    <div class="stat" style="padding:16px">${balanceBarHtml(pb.b)}</div>
+    <div class="section-title">Checks</div>
+    <div class="stat" style="padding:4px 16px">
+      ${pb.checks.map((c) => `<div class="bal-check"><span class="bal-ic ${c.ok ? 'ok' : 'warn'}">${c.ok ? '✓' : '!'}</span><div><b>${c.title}</b><div class="bal-ct">${escapeHtml(c.text)}</div></div></div>`).join('')}
+    </div>
+    <div class="section-title">By day</div>
+    ${dayRows}
+    <p class="center muted mt16" style="font-size:12px">Counted from the sets in your plan. A push or pull day is meant to be one-sided — what matters is the week as a whole.</p>
+    ${tabBar('home')}
+  `;
+  $('[data-back]').addEventListener('click', renderHome);
+  wireTabs();
+}
+
+let homeFilter = 'all';
+// Filter chips: only types present in the plan (Upper/Lower also appear as
+// umbrellas when they'd group more than one kind of day).
+function typeChipsHtml() {
+  const types = userPlan.order.map((id) => dayType(userPlan.days[id])).filter(Boolean);
+  if (userPlan.order.length < 2) return '';
+  const present = new Set(types);
+  const count = (k) => types.filter((t) => TYPE_FILTER[k].includes(t)).length;
+  const keys = DAY_TYPES.map((t) => t.key).filter((k) => {
+    if (present.has(k)) return true;
+    if (k === 'upper') return ['push', 'pull'].filter((x) => present.has(x)).length > 1;
+    return false;
+  });
+  if (!keys.includes(homeFilter) && homeFilter !== 'all') homeFilter = 'all';
+  if (keys.length < 2) return '';
+  return `<div class="lib-chips" role="group" aria-label="Filter by workout type">
+      <button class="lib-chip ${homeFilter === 'all' ? 'on' : ''}" data-typef="all">All <span>${types.length}</span></button>
+      ${keys.map((k) => `<button class="lib-chip ${homeFilter === k ? 'on' : ''}" data-typef="${k}">${DAY_TYPE_LABEL[k]} <span>${count(k)}</span></button>`).join('')}
+    </div>`;
+}
+function planBalanceCardHtml() {
+  const pb = planBalance();
+  if (!pb.verdict) return '';
+  const first = pb.checks.find((c) => !c.ok);
+  return `<button class="stat bal-card" data-balance>
+      <div class="bal-card-head"><span>⚖ Plan balance</span><span class="bal-pill ${pb.bad ? (pb.bad === 1 ? 'mid' : 'warn') : 'ok'}">${pb.verdict}</span></div>
+      ${balanceBarHtml(pb.b)}
+      <div class="bal-ct">${first ? escapeHtml(first.text) : 'Push, pull, legs and core are evenly covered across your week.'} <b style="color:var(--accent)">Details ›</b></div>
+    </button>`;
+}
 function dayCardsHtml(suggestedId) {
-  return userPlan.order.map((id) => {
+  const want = homeFilter !== 'all' && TYPE_FILTER[homeFilter];
+  const ids = userPlan.order.filter((id) => !want || want.includes(dayType(userPlan.days[id])));
+  if (!ids.length) return `<div class="empty">No ${escapeHtml(DAY_TYPE_LABEL[homeFilter] || '')} workouts in your plan.</div>`;
+  return ids.map((id) => {
     const d = userPlan.days[id];
     const sug = id === suggestedId;
+    const t = dayType(d);
     return `
       <div class="day-card ${sug ? 'suggested' : ''}">
         <button class="dc-hit" data-start="${id}" aria-label="Start ${escapeHtml(d.name)}">
@@ -575,7 +836,7 @@ function dayCardsHtml(suggestedId) {
           <span class="dc-text">
             <div class="dc-name">${escapeHtml(d.name)}${sug ? ' <span class="dc-tag">Suggested</span>' : ''}</div>
             <div class="dc-sub">${escapeHtml(d.subtitle || '')}</div>
-            <div class="dc-meta">${d.day ? escapeHtml(d.day) + ' · ' : ''}${d.exercises.length} exercise${d.exercises.length === 1 ? '' : 's'}</div>
+            <div class="dc-meta">${t ? `<span class="dc-type">${DAY_TYPE_LABEL[t]}</span>` : ''}${d.day ? escapeHtml(d.day) + ' · ' : ''}${d.exercises.length} exercise${d.exercises.length === 1 ? '' : 's'}</div>
           </span>
           <span class="dc-go">Start ›</span>
         </button>
@@ -656,14 +917,20 @@ function renderHome() {
     </div>
     ${currentProfile().conditions ? `<div class="cond-note"><b>Note:</b> ${escapeHtml(currentProfile().conditions)} — train accordingly and follow your clinician's advice.</div>` : ''}
 
-    ${dayCardsHtml(active ? null : sugId)}
+    ${typeChipsHtml()}
+    <div id="day-cards">${dayCardsHtml(active ? null : sugId)}</div>
     <button class="btn btn-ghost btn-block mt8" data-customize>✎ Customize plan</button>
+    ${planBalanceCardHtml()}
     ${tabBar('home')}
   `;
 
   $('[data-settings]').addEventListener('click', openSettings);
   $('[data-timer]').addEventListener('click', startStandaloneTimer);
   $('[data-profiles]').addEventListener('click', renderProfiles);
+  document.querySelectorAll('[data-typef]').forEach((b) =>
+    b.addEventListener('click', () => { homeFilter = b.dataset.typef; renderHome(); }));
+  const balBtn = $('[data-balance]');
+  if (balBtn) balBtn.addEventListener('click', renderBalance);
   document.querySelectorAll('[data-start]').forEach((b) =>
     b.addEventListener('click', () => startWorkout(b.dataset.start)));
   document.querySelectorAll('[data-editday]').forEach((b) =>
@@ -1670,12 +1937,19 @@ function renderDayEditor(dayId) {
     <div class="form" style="margin-bottom:18px">
       <label class="fld"><span>Day name</span><input id="d-name" type="text" value="${escapeHtml(d.name)}" placeholder="e.g. Upper body" /></label>
       <label class="fld"><span>Subtitle (optional)</span><input id="d-sub" type="text" value="${escapeHtml(d.subtitle || '')}" placeholder="e.g. Chest, back, arms" /></label>
+      <div class="fld"><span>Workout type</span>
+        <div class="seg-chips" style="margin:0">
+          <button class="seg-chip ${!d.type ? 'on' : ''}" data-daytype="">Auto${autoDayType(d) ? ` (${DAY_TYPE_LABEL[autoDayType(d)]})` : ''}</button>
+          ${DAY_TYPES.map((t) => `<button class="seg-chip ${d.type === t.key ? 'on' : ''}" data-daytype="${t.key}">${t.label}</button>`).join('')}
+        </div>
+      </div>
     </div>
     <div class="section-title">Exercises</div>
     <p class="muted" style="font-size:12px;margin:-4px 0 10px">Tap <b>Link as superset</b> between two moves to pair them — you'll do them back-to-back with no rest, and the timer only starts after the last one. You can also link/unlink on the fly during a workout.</p>
     ${rows || '<div class="empty">No exercises yet. Add one below.</div>'}
     <button class="btn btn-block mt16" data-addlib>+ Add from library</button>
     <button class="btn btn-ghost btn-block mt8" data-addex>+ Add custom exercise</button>
+    ${list.length ? `<div class="stat mt16" style="padding:0 16px 16px">${dayBalanceHtml(d)}</div>` : ''}
     ${routineEditor('warmup', 'preType', 'before')}
     ${routineEditor('stretch', 'postType', 'after')}
     ${PLAN[dayId] ? '<button class="btn btn-ghost btn-block mt24" data-resetday>Reset this day to default</button>' : ''}
@@ -1685,6 +1959,11 @@ function renderDayEditor(dayId) {
   $('[data-back]').addEventListener('click', () => { renameDay(dayId); renderPlanPicker(); });
   $('#d-name').addEventListener('change', () => renameDay(dayId));
   $('#d-sub').addEventListener('change', () => renameDay(dayId));
+  document.querySelectorAll('[data-daytype]').forEach((b) => b.addEventListener('click', () => {
+    renameDay(dayId);
+    if (b.dataset.daytype) userPlan.days[dayId].type = b.dataset.daytype; else delete userPlan.days[dayId].type;
+    savePlan(); renderDayEditor(dayId);
+  }));
   $('[data-addlib]').addEventListener('click', () => { renameDay(dayId); renderLibraryPicker(dayId); });
   document.querySelectorAll('[data-up]').forEach((b) => b.addEventListener('click', () => moveEx(dayId, +b.dataset.up, -1)));
   document.querySelectorAll('[data-down]').forEach((b) => b.addEventListener('click', () => moveEx(dayId, +b.dataset.down, +1)));
@@ -2481,7 +2760,7 @@ function openSettings() {
       </div>
     </div>
 
-    <p class="center muted mt16" style="font-size:12px">Lift Tracker · v30 · data stored on this device</p>`;
+    <p class="center muted mt16" style="font-size:12px">Lift Tracker · v31 · data stored on this device</p>`;
 
   $('[data-back]').addEventListener('click', () => { renderHome(); window.scrollTo(0, prevScroll); });
   $('#set-profiles').addEventListener('click', renderProfiles);

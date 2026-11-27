@@ -4,7 +4,7 @@
    Strategy: NETWORK-FIRST for our own files. When online you always get the
    latest app (and the cache is refreshed); when offline the cached copy is
    used. Bump CACHE on each release so old caches are cleaned up. */
-const CACHE = 'lift-tracker-v30';
+const CACHE = 'lift-tracker-v31';
 const ASSETS = [
   './',
   './index.html',
