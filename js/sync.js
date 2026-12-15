@@ -137,13 +137,28 @@ const Cloud = (() => {
     syncNow();
   }
 
+  // Profile fields that never leave the device. The free-text note can hold
+  // health information, which the app doesn't need on a server — so it is
+  // stripped before upload and ignored if a server copy ever contains it.
+  const DEVICE_ONLY_FIELDS = ['conditions'];
+  /**
+   * Copy of a profile with device-only fields removed (what we upload/hash).
+   * @param {object} p  local profile
+   * @returns {object}  shareable profile
+   */
+  function syncableProfile(p) {
+    const out = Object.assign({}, p);
+    DEVICE_ONLY_FIELDS.forEach((f) => delete out[f]);
+    return out;
+  }
+
   // ----------------------------------------------------- LOCAL ADAPTER ----
   // Snapshot of every local record we sync, keyed "table:id".
   function localRecords() {
     const out = {};
     profiles.list.forEach((p) => {
       const k = keysFor(p.id);
-      out[`profiles:${p.id}`] = { table: 'profiles', id: p.id, pid: p.id, kind: 'profile', data: Object.assign({}, p, { settings: load(k.settings, {}) }) };
+      out[`profiles:${p.id}`] = { table: 'profiles', id: p.id, pid: p.id, kind: 'profile', data: Object.assign(syncableProfile(p), { settings: load(k.settings, {}) }) };
       const plan = load(k.plan, null);
       if (plan) out[`plans:${p.id}`] = { table: 'plans', id: p.id, pid: p.id, kind: 'plan', data: plan };
       const lu = load(k.last, null);
@@ -265,11 +280,13 @@ const Cloud = (() => {
         return;
       }
       if (!remoteWins(s, key, recs[key] && recs[key].data, r.id, 'profile', r, firstSync)) return;
-      const { settings, ...profile } = r.data || {};
+      // Never take device-only fields from the server; keep this phone's own.
+      const { settings, ...remote } = r.data || {};
+      const profile = syncableProfile(remote);
       if (idx >= 0) profiles.list[idx] = Object.assign({}, profiles.list[idx], profile, { id: r.id });
       else profiles.list.push(Object.assign({}, profile, { id: r.id }));
       if (settings) localStorage.setItem(keysFor(r.id).settings, JSON.stringify(settings));
-      s.shadow[key] = hash(Object.assign({}, profiles.list[idx >= 0 ? idx : profiles.list.length - 1], { settings: settings || {} }));
+      s.shadow[key] = hash(Object.assign(syncableProfile(profiles.list[idx >= 0 ? idx : profiles.list.length - 1]), { settings: settings || {} }));
       changed = true;
     });
     if (pulled.profiles.length) localStorage.setItem(PROFILES_KEY, JSON.stringify(profiles));
