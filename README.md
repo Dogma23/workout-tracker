@@ -30,6 +30,7 @@ screen (it's a PWA). No accounts, no server — your data lives on your device.
 - **Edit past workouts** — tap any recent session to fix a logged weight or rep, toggle whether a set counts, or delete the session. Volume and stats update automatically.
 - **Pre / post-workout segments with timers** — each training day has a **Pre-workout** and a **Post-workout** segment, and you choose the *type* of each: **Warm-up**, **Stretch**, **Cardio**, or **None**. Picking a type sets the segment up with sensible defaults (which you can then edit). Every move has a name and a duration in seconds (e.g. 30s), and during the workout each move shows a **▶ timer** you tap to run its countdown (same beeps as the rest timer). Edit per day in the day editor — pick the type, then add / rename / reorder / delete moves and set each one's seconds. Switching a type only auto-loads defaults when you haven't customised the list, so your edits are never lost.
 - **Offline-first PWA** — add to home screen; it runs with no signal in the gym.
+- **Only the data it needs** — a profile is a name, the areas you want to protect (for exercise warnings) and an optional goal. The optional health note stays on your phone. Restoring a backup only accepts known, well-formed fields.
 - **Your data, backed up** — everything is stored on your device. Settings → **Back up now** saves a copy to Files / iCloud / email via the share sheet, and **Restore from backup** brings it back (history is merged, so restoring never deletes anything). Home reminds you if you haven't backed up in a week. ⚠️ On iPhone, deleting the home-screen icon deletes the app's data — back up first.
 - **Updates itself** — the app checks for a new version whenever you open it and loads it automatically; no need to remove and re-add the icon.
 
@@ -74,13 +75,7 @@ Under analysis (paused):
   stay web not native). Paused pending demand validation. The full commercial SaaS
   version is shelved unless demand shows.
 
-Future / not scheduled:
-- **Native app** — wrap the existing PWA in a thin native shell (e.g. Capacitor)
-  from the *same* single codebase — a wrap, **not** a native rewrite — to gain
-  reliable background rest-timer sound/notifications when the phone is locked,
-  durable storage, and an App Store / Play Store presence for easier monetisation.
-  **Deferred** until the web redesign ships *and* there's a real trigger — the
-  locked-screen timer becoming a daily blocker, or the PT product validating.
+Platform: **web only** (PWA). No native / app-store version is planned.
 
 Ideas (not scheduled):
 - Pick-a-plan starter templates (Full Body, Push/Pull/Legs, Upper/Lower, bodyweight)

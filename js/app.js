@@ -31,6 +31,10 @@ function applyTheme() {
  * (wt_<id>_history, …). A registry (wt_profiles) tracks the list + current.
  * ------------------------------------------------------------------ */
 const PROFILES_KEY = 'wt_profiles';
+// Profile fields that are no longer collected (purged on load).
+const RETIRED_PROFILE_FIELDS = ['experience', 'days', 'equipment'];
+// Allowed values for the optional goal ('' = not set).
+const GOALS = ['fat loss', 'build muscle', 'get stronger', 'general fitness'];
 const newProfileId = () => 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
 const keysFor = (pid) => ({
   settings: `wt_${pid}_settings`, history: `wt_${pid}_history`, active: `wt_${pid}_active`,
@@ -41,7 +45,16 @@ const keysFor = (pid) => ({
 // into a first profile named "Me" so nothing is lost on upgrade.
 function loadProfiles() {
   const reg = load(PROFILES_KEY, null);
-  if (reg && Array.isArray(reg.list) && reg.list.length) return reg;
+  if (reg && Array.isArray(reg.list) && reg.list.length) {
+    // Data minimisation (v32): experience, days/week and equipment were asked
+    // for but never used. Delete them from devices that already stored them.
+    let changed = false;
+    reg.list.forEach((p) => RETIRED_PROFILE_FIELDS.forEach((f) => {
+      if (p && f in p) { delete p[f]; changed = true; }
+    }));
+    if (changed) save(PROFILES_KEY, reg);
+    return reg;
+  }
 
   const id = newProfileId();
   const legacy = { settings: 'wt_settings_v1', history: 'wt_history_v1', active: 'wt_active_v1',
@@ -55,7 +68,7 @@ function loadProfiles() {
   const fresh = {
     currentId: id,
     list: [{
-      id, name: 'Me', goal: 'fat loss', experience: 'intermediate', days: 4, equipment: 'full gym',
+      id, name: 'Me',
       // Keep the existing user's known knee/shoulder cautions working after upgrade.
       protect: migrated ? ['knees', 'shoulders'] : [],
       onboarded: migrated, createdAt: Date.now(),
@@ -80,14 +93,19 @@ const AVATAR_LIBRARY = [
   ['🦍', '#4b5563'], ['🐯', '#f08c00'], ['🦊', '#e8590c'], ['🐼', '#374151'],
 ];
 const emojiAvatar = (e, c) => `emoji:${e}|${c}`;
+// Rendered defensively: the stored value is checked against our own two
+// formats and escaped, so a tampered profile can't inject markup or a
+// non-image URL. Anything unexpected falls back to the initial.
 const avatarInner = (p) => {
-  const a = p && p.avatar;
+  const a = p && typeof p.avatar === 'string' ? p.avatar : '';
   if (!a) return initialOf(p);
   if (a.startsWith('emoji:')) {
     const [e, c] = a.slice(6).split('|');
-    return `<span class="av-emoji" style="background:${c}33">${e}</span>`;
+    const color = /^#[0-9a-fA-F]{3,8}$/.test(c || '') ? c : '#6b7c93';
+    return `<span class="av-emoji" style="background:${color}33">${escapeHtml(e || '')}</span>`;
   }
-  return `<img class="av-img" src="${a}" alt="">`;
+  if (/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(a)) return `<img class="av-img" src="${a}" alt="">`;
+  return initialOf(p);
 };
 
 // Shrink a chosen photo to a small centre-cropped square JPEG so it fits
@@ -1054,7 +1072,7 @@ function renderYou() {
       <button class="you-av" data-av-pick aria-label="Change avatar">${avatarInner(p)}<span class="you-av-cam" aria-hidden="true">✎</span></button>
       <div class="you-info">
         <div class="you-name">${escapeHtml(p.name)}</div>
-        <div class="you-sub">${escapeHtml(p.goal || '')}${(p.protect && p.protect.length) ? ' · protecting ' + escapeHtml(p.protect.join(', ')) : ''}</div>
+        <div class="you-sub">${escapeHtml([p.goal, (p.protect && p.protect.length) ? 'protecting ' + p.protect.join(', ') : ''].filter(Boolean).join(' · '))}</div>
         <div class="you-av-actions">
           <button class="text-btn" data-av-pick>${p.avatar ? 'Change avatar' : 'Choose avatar'}</button>
           ${p.avatar ? '<button class="text-btn" data-av-remove>Remove</button>' : ''}
@@ -2585,8 +2603,8 @@ function switchProfile(id) {
 
 function addProfile() {
   const id = newProfileId();
-  profiles.list.push({ id, name: 'New profile', goal: 'general fitness', experience: 'new',
-    days: 3, equipment: 'full gym', protect: [], onboarded: false, createdAt: Date.now() });
+  // Only what the app uses: a name, protected areas, and an optional goal.
+  profiles.list.push({ id, name: 'New profile', protect: [], onboarded: false, createdAt: Date.now() });
   profiles.currentId = id;
   saveProfiles();
   stopTimer();
@@ -2604,6 +2622,32 @@ function deleteProfile(id) {
   renderProfiles();
 }
 
+/**
+ * Pick only known, well-formed profile fields out of a backup file.
+ * The file is untrusted input (it could be edited or come from anyone), so
+ * every field is type-checked, allow-listed and length-capped; anything else
+ * (including retired fields like experience/days/equipment) is ignored.
+ * @param {object} src  profile object from the backup JSON
+ * @returns {object}    safe subset to merge into the current profile
+ */
+function sanitizeBackupProfile(src) {
+  const out = {};
+  if (!src || typeof src !== 'object') return out;
+  if (typeof src.name === 'string' && src.name.trim()) out.name = src.name.trim().slice(0, 40);
+  if (GOALS.includes(src.goal)) out.goal = src.goal;
+  if (Array.isArray(src.protect)) {
+    const allowed = new Set(BODY_AREAS.map((a) => a.key));
+    out.protect = [...new Set(src.protect.filter((k) => allowed.has(k)))];
+  }
+  if (typeof src.conditions === 'string' && src.conditions.trim()) out.conditions = src.conditions.trim().slice(0, 200);
+  // Avatar: only our own formats — a small JPEG data URL or an emoji token.
+  if (typeof src.avatar === 'string' && src.avatar.length < 200000 &&
+      (/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(src.avatar) || /^emoji:[^|<>"']{1,16}\|#[0-9a-fA-F]{3,8}$/.test(src.avatar))) {
+    out.avatar = src.avatar;
+  }
+  return out;
+}
+
 function renderOnboarding(id, isNew) {
   const p = profiles.list.find((x) => x.id === id) || currentProfile();
   const opt = (v, val) => (v === val ? 'selected' : '');
@@ -2619,23 +2663,15 @@ function renderOnboarding(id, isNew) {
     <div class="form">
       <label class="fld"><span>Name</span>
         <input id="o-name" type="text" value="${escapeHtml(p.name)}" placeholder="Your name" /></label>
-      <label class="fld"><span>Main goal</span>
-        <select id="o-goal">${['fat loss', 'build muscle', 'get stronger', 'general fitness'].map((g) => `<option ${opt(p.goal, g)}>${g}</option>`).join('')}</select></label>
-      <div class="fld-row">
-        <label class="fld"><span>Experience</span>
-          <select id="o-exp">${['new', 'intermediate', 'experienced'].map((g) => `<option ${opt(p.experience, g)}>${g}</option>`).join('')}</select></label>
-        <label class="fld"><span>Days / week</span>
-          <input id="o-days" type="number" inputmode="numeric" min="1" max="7" value="${p.days || 3}" /></label>
-      </div>
-      <label class="fld"><span>Equipment</span>
-        <select id="o-equip">${['full gym', 'dumbbells only', 'home rack', 'bodyweight only'].map((g) => `<option ${opt(p.equipment, g)}>${g}</option>`).join('')}</select></label>
+      <label class="fld"><span>Main goal (optional)</span>
+        <select id="o-goal"><option value="" ${opt(p.goal || '', '')}>Not set</option>${GOALS.map((g) => `<option value="${g}" ${opt(p.goal, g)}>${g}</option>`).join('')}</select></label>
       <div class="fld"><span>Areas to protect</span>
         <div class="area-chips">${areaChips}</div>
         <div class="muted" style="font-size:12px;margin-top:4px">Tap any areas that give you trouble — the app flags exercises that load them. Leave all off if you have none.</div>
       </div>
       <label class="fld"><span>Anything else to note? (optional)</span>
         <input id="o-conditions" type="text" value="${escapeHtml(p.conditions || '')}" placeholder="e.g. pregnancy, heart condition, hernia" /></label>
-      <div class="muted" style="font-size:12px;margin-top:-4px">A personal reminder only — the app won’t auto-screen exercises for these. Please clear them with your GP or physio.</div>
+      <div class="muted" style="font-size:12px;margin-top:-4px">A personal reminder only — it stays on this phone and is never uploaded. The app won’t auto-screen exercises for these; please clear them with your GP or physio.</div>
       <button class="btn btn-block btn-lg mt16" data-save>${isNew ? 'Create profile' : 'Save'}</button>
     </div>
   `;
@@ -2650,12 +2686,14 @@ function renderOnboarding(id, isNew) {
   });
   $('[data-save]').addEventListener('click', () => {
     p.name = $('#o-name').value.trim() || 'Me';
-    p.goal = $('#o-goal').value;
-    p.experience = $('#o-exp').value;
-    p.days = Math.max(1, Math.min(7, Math.round(num($('#o-days').value)) || 3));
-    p.equipment = $('#o-equip').value;
+    p.name = p.name.slice(0, 40);
+    // Allow-list the goal; an empty choice means "not set", so drop the field.
+    const goal = $('#o-goal').value;
+    if (GOALS.includes(goal)) p.goal = goal; else delete p.goal;
     p.protect = [...chosen];
-    p.conditions = $('#o-conditions').value.trim();
+    // Free-text health note: optional, length-capped, removed when blank.
+    const cond = $('#o-conditions').value.trim().slice(0, 200);
+    if (cond) p.conditions = cond; else delete p.conditions;
     p.onboarded = true;
     saveProfiles();
     toast(isNew ? 'Profile created' : 'Saved');
@@ -2760,7 +2798,7 @@ function openSettings() {
       </div>
     </div>
 
-    <p class="center muted mt16" style="font-size:12px">Lift Tracker · v31 · data stored on this device</p>`;
+    <p class="center muted mt16" style="font-size:12px">Lift Tracker · v32 · data stored on this device</p>`;
 
   $('[data-back]').addEventListener('click', () => { renderHome(); window.scrollTo(0, prevScroll); });
   $('#set-profiles').addEventListener('click', renderProfiles);
@@ -2860,9 +2898,7 @@ function importData(file) {
     settings = Object.assign({}, DEFAULT_SETTINGS, data.settings || {}, { lastBackupAt: settings.lastBackupAt });
     if (data.profile) {
       const p = currentProfile();
-      ['name', 'goal', 'experience', 'days', 'equipment', 'protect', 'conditions', 'avatar'].forEach((k) => {
-        if (data.profile[k] !== undefined) p[k] = data.profile[k];
-      });
+      Object.assign(p, sanitizeBackupProfile(data.profile));
       p.onboarded = true;
       saveProfiles();
     }
